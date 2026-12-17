@@ -1,0 +1,65 @@
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
+
+  - name: Extract and Compile Easy Scanner.exe
+    shell: pwsh
+    run: |
+      $batPath = "Build_Easy_Scanner_ZeroInstall.bat"
+      if (-not (Test-Path $batPath)) {
+        Write-Error "Could not find $batPath in the repository root."
+        exit 1
+      }
+
+      # Extract the embedded C# source code from the batch builder
+      $content = Get-Content -LiteralPath$batPath -Raw -Encoding UTF8
+      $marker = '/*===CSHARP_' + 'START===*/'$parts = $content.Split([string[]]@($marker), [StringSplitOptions]::None)
+      if ($parts.Length -lt 2) {
+        Write-Error "Could not find the C# source marker inside $batPath."
+        exit 1
+      }
+
+      $csPath = "EasyScanner.cs"
+      [IO.File]::WriteAllText($csPath, $parts[1], (New-Object Text.UTF8Encoding($false)))
+
+      # Locate Windows' built-in .NET 4 C# compiler
+      $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+      if (-not (Test-Path $csc)) {
+        $csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+      }
+      if (-not (Test-Path $csc)) {
+        Write-Error "Could not locate csc.exe on the runner."
+        exit 1
+      }
+
+      # Compile directly into a standalone native Windows executable
+      & $csc /nologo /target:winexe /optimize+ "/out:Easy Scanner.exe" `
+        /r:System.dll `
+        /r:System.Drawing.dll `
+        /r:System.Windows.Forms.dll `
+        $csPath
+
+      if ($LASTEXITCODE -ne 0) {
+        Write-Error "Compilation failed with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
+      }
+
+      Get-Item "Easy Scanner.exe"
+
+  - name: Upload Easy Scanner.exe Artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: Easy-Scanner-Windows
+      path: Easy Scanner.exe
+      if-no-files-found: error
+
+  - name: Publish GitHub Release (on version tags like v1.0)
+    if: startsWith(github.ref, 'refs/tags/v')
+    shell: pwsh
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    run: |
+      $tag = "${{ github.ref_name }}"
+      gh release create $tag "Easy Scanner.exe" `
+        --title "Easy Scanner $tag" `
+        --notes "Standalone Windows app for Brother DCP-1610W. No installation required—just download and double-click."
